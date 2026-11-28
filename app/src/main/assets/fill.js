@@ -1,17 +1,23 @@
-function(raw,row){
- if(location.origin!=='https://ttdevasthanams.ap.gov.in')return 'Wrong website';
- const p=JSON.parse(raw), result=[];
- const rules={name:/^(?:(?:pilgrim|full|person)\s*)?name(?:\s*\d+)?$/,age:/^age(?:\s*\d+)?$/,gender:/^(?:gender|sex)(?:\s*\d+)?$/,idType:/^(?:id|identity|photo id)\s*(?:proof\s*)?type$|^id proof$/,idNumber:/^(?:id|identity|photo id)\s*(?:proof\s*)?(?:number|no\.?)$/};
- const norm=s=>(s||'').toLowerCase().replace(/[_*-]/g,' ').replace(/\s+/g,' ').trim();
- const fields=[...document.querySelectorAll('input,select,[role=combobox]')].filter(e=>e.getClientRects().length>0&&!['hidden','password','checkbox','radio','submit','button','file'].includes(e.type));
- function labels(e){return [e.name,e.id,e.placeholder,e.getAttribute('aria-label'),...Array.from(e.labels||[],l=>l.textContent),e.parentElement?.querySelector('label')?.textContent,e.parentElement?.previousElementSibling?.textContent].map(norm);}
- for(const k of ['name','age','gender','idType','idNumber']){
- const e=fields.filter(e=>labels(e).some(s=>rules[k].test(s)))[row-1];
- if(!e||e.disabled){result.push(k+': not detected or unavailable');continue;}
- if(!p[k]){result.push(k+': empty profile value');continue;}
- if(e.tagName==='SELECT'){const opt=[...e.options].find(o=>norm(o.text)===norm(p[k])||norm(o.value)===norm(p[k]));if(!opt){result.push(k+': choose manually');continue;}e.value=opt.value;e.dispatchEvent(new Event('change',{bubbles:true}));}
- else if(e.readOnly||e.getAttribute('role')==='combobox'||k==='gender'||k==='idType'){result.push(k+': custom dropdown — select manually');continue;}
- else {const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter||!(e instanceof HTMLInputElement)){result.push(k+': unsupported');continue;}setter.call(e,p[k]);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));}
- result.push(k+': value entered, verify on page');
- }return result.join('\n');
+async function(options){
+ const people=options.people||[],failed=[], keys=['name','age','gender','idType','idNumber'];
+ if(location.origin!=='https://ttdevasthanams.ap.gov.in')return {error:'Wrong site'};
+ const norm=s=>String(s||'').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none'&&!e.closest('[aria-hidden=true], [inert]');
+ const controls='input,select,[role=combobox]';
+ function kind(e){return e.tagName==='SELECT'||e.readOnly||e.getAttribute('role')==='combobox'?'choice':'text';}
+ function classify(e){const labels=[e.name,e.id,e.placeholder,e.getAttribute('label'),e.getAttribute('aria-label'),e.getAttribute('formcontrolname'),...(Array.from(e.labels||[],l=>l.textContent)),...(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent)];for(let p=e.parentElement,i=0;p&&i<4;i++,p=p.parentElement){if(p.querySelectorAll(controls).length>1)break;const t=p.querySelector('label')?.textContent||p.previousElementSibling?.textContent||p.textContent;if(t&&t.trim().length<65)labels.push(t);}for(const x of labels){const s=norm(x);if(!s||/captcha|otp|verification|password|email|mobile|login|father|mother|nominee|seva name|temple name|user name|username/.test(s))continue;if(kind(e)==='text'&&!/name/.test(s)&&/aadhaar|passport (no|num)|id (proof )?(no|num)|proof (no|num)|idno|document (no|num)/.test(s))return 'idNumber';if(kind(e)==='choice'&&/id proof|proof type|id type|photo id|aadhaar|document type/.test(s))return 'idType';if(/\bgender\b|\bsex\b/.test(s))return 'gender';if(/\bage\b/.test(s)&&!/group|range|proof|limit/.test(s))return 'age';if(kind(e)==='text'&&/^(pilgrim |full |person )?name( \d+)?$|name as per/.test(s))return 'name';}return null;}
+ function scan(){const groups={};for(const e of document.querySelectorAll(controls)){if(!visible(e)||['hidden','password','checkbox','radio','submit','file','button','reset'].includes(e.type))continue;if(e.getAttribute('role')==='combobox'&&e.querySelector('input,select'))continue;const k=classify(e);if(k)(groups[k]??=[]).push(e);}return groups;}
+ const same=(a,b)=>norm(a).replace(/aadhar/g,'aadhaar')===norm(b).replace(/aadhar/g,'aadhaar');
+ function value(e){return e.tagName==='SELECT'?e.selectedOptions[0]?.textContent:e.value??e.textContent;}
+ function safeClick(e){return !e.closest('a,button:not([type=button]),input[type=submit],input[type=reset]');}
+ async function write(e,k,v){if(!e||e.disabled||!v)return false;if(same(value(e),v))return true;
+ if(e.tagName==='SELECT'){const o=[...e.options].find(x=>same(x.textContent,v)||same(x.value,v));if(!o)return false;e.value=o.value;e.dispatchEvent(new Event('change',{bubbles:true}));}
+ else if(kind(e)==='choice'||k==='idType'||k==='gender'){if(!safeClick(e))return false;e.click();let opt;for(let t=0;t<8&&!opt;t++){await wait(75);for(let p=e.parentElement,i=0;p&&i<3;i++,p=p.parentElement){if(p.querySelectorAll(controls).length>1)break;const matches=[...p.querySelectorAll('.dropdown_scroll li,[role=option]')].filter(x=>visible(x)&&safeClick(x)&&same(x.textContent,v));if(matches.length===1){opt=matches[0];break;}}}if(!opt)return false;opt.click();}
+ else if(e instanceof HTMLInputElement){e.focus();const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;setter?.call(e,String(v));e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));}
+ else return false;await wait(120);return same(value(e),v);}
+ let groups=scan();for(let i=0;i<20&&!groups.name?.length;i++){await wait(100);groups=scan();}
+ const rowsFound=groups.name?.length||0;let complete=0;
+ for(let row=0;row<Math.min(rowsFound,people.length);row++){let ok=true;for(const k of keys){if(!people[row][k])continue;let e=scan()[k]?.[row];if(k==='idNumber'){for(let i=0;i<10&&(!e||e.disabled);i++){await wait(100);e=scan()[k]?.[row];}}if(!await write(e,k,people[row][k])){ok=false;failed.push({type:k,row:row+1});}}const final=scan();for(const k of keys){if(people[row][k]&&!same(final[k]?.[row]&&value(final[k][row]),people[row][k])){ok=false;if(!failed.some(x=>x.row===row+1&&x.type===k))failed.push({type:k,row:row+1});}}if(ok)complete++;}
+ return {rowsFound,complete,failed,message:rowsFound?'Review all details. Controls that reject ordinary events must be completed manually.':'No pilgrim rows detected. Open the pilgrim details form.'};
 }
